@@ -53,9 +53,15 @@ def _soal_to_dict(soal: Soal) -> dict:
 
     
 def _review_flags(issues: list[str]) -> tuple[str, str | None]:
-    return ("high" if issues else "normal"), ("\n".join(issues) or None)
-
-
+    try:
+        # print("Review Flags Issue :", issues)
+        return ("high" if issues else "normal"), ("\n".join(issues) or None)
+    except Exception as exc:
+        logger.exception("Review Flag Error", issues)
+        raise BadRequestException(
+            "Flag error."
+        ) from exc
+    
 def _readable_dict(soal: Soal) -> dict:
     return {
         "question": soal.question_text,
@@ -86,6 +92,17 @@ class SoalService:
             raise NotFoundException("soal tidak ditemukan")
         return soal
 
+    async def delete_soal(self, quiz_request_id: int, student_id:int) -> bool:
+        try:
+            await self.repo.delete_student_answers_by_quiz(quiz_request_id, student_id)
+            await self.db.commit()
+            return True
+        
+        except Exception as e:
+            await self.db.rollback()
+            raise e
+        
+
     async def edit_soal(self, soal_id: int, teacher_id: int, payload: SoalEditRequest) -> Soal:
         """Edit langsung isi soal (LOTS maupun HOTS); sesudah simpan, validator memverifikasi ulang. Stimulus HOTS diedit lewat edit_stimulus."""
         await self._ensure_soal_owner(soal_id, teacher_id)
@@ -93,6 +110,10 @@ class SoalService:
         if soal is None:
             raise NotFoundException("soal tidak ditemukan")
         await self._ensure_quiz_editable(soal.quiz_request_id)
+        # print(f"Stimulus : {soal.stimulus_id}")
+        # print(f"Soal id : {soal.id}")
+        # print(f'Payload markup : {payload.markup}')
+        
 
         if soal.stimulus_id is not None:
             raise BadRequestException("soal ini punya stimulus, koreksi lewat POST /soal/{id}/regenerate")
@@ -103,6 +124,8 @@ class SoalService:
                 "question": payload.question_text, "options": payload.options,
                 "langkah": payload.langkah, "kesimpulan": payload.kesimpulan,
             }
+            # print(f"Second If {any(value is not None for value in text_fields.values())}")
+            # print(value for value in text_fields.values())
             if payload.markup or any(value is not None for value in text_fields.values()):
                 merged = {**_readable_dict(soal), **(soal.markup or {})}
                 merged.update({key: value for key, value in text_fields.items() if value is not None})
@@ -217,15 +240,15 @@ class SoalService:
         ]
 
         try:
-            print(f'Block As Rows :{len(blocks_as_rows)}')
-            print(f'Source Reading Order Start :{target_soal.source_reading_order_start}')
-            print(f'Source Reading Order End :{target_soal.source_reading_order_end}')
-            print(f'Stimulus Source Markup :{stimulus.source_markup}')
-            print(f'Stimulus Readble text:{stimulus.readable_text}')
-            print(f'Soal to Dict :{_soal_to_dict(target_soal)}')
-            print(f'Feedback :{feedback}')
-            print(f'Stimulus Jenis :{stimulus.jenis}')
-            print(f'Stimulus Spesifikasi :{stimulus.spesifikasi}')
+            # print(f'Block As Rows :{len(blocks_as_rows)}')
+            # print(f'Source Reading Order Start :{target_soal.source_reading_order_start}')
+            # print(f'Source Reading Order End :{target_soal.source_reading_order_end}')
+            # print(f'Stimulus Source Markup :{stimulus.source_markup}')
+            # print(f'Stimulus Readble text:{stimulus.readable_text}')
+            # print(f'Soal to Dict :{_soal_to_dict(target_soal)}')
+            # print(f'Feedback :{feedback}')
+            # print(f'Stimulus Jenis :{stimulus.jenis}')
+            # print(f'Stimulus Spesifikasi :{stimulus.spesifikasi}')
 
             result = await asyncio.to_thread(
                 quizzer_regenerate.compute_regeneration,
@@ -260,7 +283,8 @@ class SoalService:
                 soal.kesimpulan = data["kesimpulan"]
                 soal.review_status = "pending"
                 print(f'Issue : {issues}')
-                soal.review_priority, soal.validation_notes = _review_flags(issues)
+                if issues:
+                    soal.review_priority, soal.validation_notes = _review_flags(issues)
                 await self.repo.replace_soal_opsi(sid, data["options"])
                 await self.repo.replace_soal_langkah(sid, data["langkah"])
 
@@ -295,7 +319,5 @@ class SoalService:
             issues = ["Verifikasi otomatis gagal dijalankan; periksa soal ini secara manual."]
         soal.review_priority, soal.validation_notes = _review_flags(issues)
         await self.db.commit()
-
-
 
 

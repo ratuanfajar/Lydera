@@ -9,6 +9,9 @@ class QuizRequestUpdate(BaseModel):
     max_duration_minutes: Optional[int] = Field(
         None, gt=0, description="Durasi pengerjaan dalam menit (> 0)"
     )
+    max_retry: Optional[int] = Field(
+        None, gt=0, description="Maksimal ngulang (> 0)"
+    )
     start_time: Optional[datetime] = None
     end_time: Optional[datetime] = None
 
@@ -26,10 +29,6 @@ class QuizRequestUpdate(BaseModel):
             if self.end_time and not self.end_time.tzinfo
             else self.end_time
         )
-
-        # 1. Start time must not be in the past (if provided)
-        if start and start < now:
-            raise ValueError("Waktu mulai (start_time) tidak boleh di masa lalu.")
 
         # 2. End time must be after start time (if both provided in payload)
         if start and end and end <= start:

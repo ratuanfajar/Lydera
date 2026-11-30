@@ -13,7 +13,6 @@ from app.domains.contents.repositories.interfaces.chapter_interface import (
 )
 from app.domains.users.models.student import student_classrooms
 
-
 class ChapterRepository(ChapterRepositoryInterface):
     def __init__(self, db: AsyncSession):
         self.db = db
@@ -26,6 +25,22 @@ class ChapterRepository(ChapterRepositoryInterface):
     async def bulk_insert_blocks(self, blocks: list[Block]) -> None:
         self.db.add_all(blocks)
         await self.db.flush()
+
+    async def get_chapter_by_id(self, chapter_id: int, teacher_id: int) -> Chapter | None:
+        stmt = (
+            select(Chapter)
+            .join(Module, Chapter.module_id == Module.id)
+            .join(Classroom, Module.classroom_id == Classroom.id)
+            .where(
+                Chapter.id == chapter_id,
+                Classroom.teacher_id == teacher_id,
+            )
+            .options(
+                selectinload(Chapter.blocks)    
+            )
+        )
+        result = await self.db.execute(stmt)
+        return result.scalar_one_or_none()
 
     async def student_get_blocks_by_chapter_id(self, chapter_id: int, student_id: int) -> Chapter | None:
         has_access = await self.validate_student_chapter_access(chapter_id, student_id)
@@ -135,22 +150,6 @@ class ChapterRepository(ChapterRepositoryInterface):
         await self.db.flush()
         return new_chapter.id
 
-    async def get_chapter_by_id(self, chapter_id: int, teacher_id: int) -> Chapter | None:
-        stmt = (
-            select(Chapter)
-            .join(Module, Chapter.module_id == Module.id)
-            .join(Classroom, Module.classroom_id == Classroom.id)
-            .where(
-                Chapter.id == chapter_id,
-                Classroom.teacher_id == teacher_id,
-            )
-            .options(
-                selectinload(Chapter.blocks)
-            )
-        )
-        result = await self.db.execute(stmt)
-        return result.scalar_one_or_none()
-
     async def student_update_chapter_progress(self, chapter_id: int, student_id: int) -> bool:
         stmt = (
             update(ChapterProgress)
@@ -227,6 +226,22 @@ class ChapterRepository(ChapterRepositoryInterface):
             .where(student_classrooms.c.classroom_id == Module.classroom_id)
             .where(student_classrooms.c.student_id == student_id)
             .where(Module.status == ModuleStatus.PUBLISH)
+        )
+        result = await self.db.scalar(stmt)
+        return bool(result)
+
+    async def validate_teacher_chapter_access(
+        self,
+        chapter_id: int,
+        teacher_id: int
+    ) -> bool:
+        """Checks whether the teacher owns the classroom containing this chapter."""
+        stmt = select(
+            exists()
+            .where(Chapter.id == chapter_id)
+            .where(Module.id == Chapter.module_id)
+            .where(Classroom.id == Module.classroom_id)
+            .where(Classroom.teacher_id == teacher_id)
         )
         result = await self.db.scalar(stmt)
         return bool(result)

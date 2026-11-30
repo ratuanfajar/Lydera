@@ -2,16 +2,18 @@ import asyncio
 from pathlib import Path
 
 from sqlalchemy import select
-
+from app.core.redis import get_redis_client
+from app.core.redis_keys import TTL_30_MINUTES, ChapterRedisKeys
 import app.utils.paths as paths
 from app.domains.contents.schemas.blocks.block_edit import BlockEditRequest, BlockEditResponse
+from app.domains.contents.schemas.blocks.block_response import BlockResponse
 
 paths.setup()
 from annoter import annoter_regenerate
 from common.speakable import manual_reading_issues
 
 from app.core.db import AsyncSession
-from app.core.exceptions import BadRequestException
+from app.core.exceptions import BadRequestException, NotFoundException
 from app.domains.contents.models import Block, Chapter, Module, ModuleStatus
 from app.domains.contents.repositories.interfaces.block_interface import (
     BlockRepositoryInterface,
@@ -30,6 +32,30 @@ class BlockService:
     def __init__(self, repo: BlockRepositoryInterface, db: AsyncSession):
         self.repo = repo
         self.db = db
+
+    async def _update_regenerated_blocks_cache(self, updated_blocks: list) -> None:
+        if not updated_blocks:
+            return
+
+        redis_client = get_redis_client()
+        async with redis_client.pipeline(transaction=False) as pipe:
+            for block in updated_blocks:
+                b_key = ChapterRedisKeys.chapter_block(
+                    chapter_id=block.chapter_id,
+                    block_id=block.id,
+                )
+                block_json = BlockResponse.model_validate(block).model_dump_json()
+                pipe.set(b_key, block_json, xx=True, keepttl=True)
+            await pipe.execute()
+
+    async def delete_block_by_id(self, block_id: int):
+        block = await self.repo.get_block_by_id(block_id)
+        if not block:
+            raise NotFoundException(
+                f"Block {block_id} tidak ditemukan"
+            )
+        
+        await self.repo.delete_block(block)
 
     async def get_block_by_id(self, block_id: int) -> Block | None:
         return await self.repo.get_block_by_id(block_id)
@@ -50,10 +76,11 @@ class BlockService:
         update_data = [{"id": b.id, "readable_text": dto.feedback} for b in blocks]
 
         await self.repo.bulk_update_readable_text(update_data)
+        await self._resetChapterProgress(blocks)
 
-        unique_chapter_ids = list(set(b.chapter_id for b in blocks))
-        for cid in unique_chapter_ids:
-            await enqueue_chapter_progress_reset_job(cid)
+        for b in blocks:
+            b.readable_text = dto.feedback
+        await self._update_regenerated_blocks_cache(blocks)
 
         return RegenerateResponse(block_ids=dto.block_ids, readable_text=dto.feedback)
 
@@ -105,9 +132,22 @@ class BlockService:
             }
 
         update_data = await asyncio.gather(*[
-                    asyncio.to_thread(run_ai, block, job_map.get(block.chapter_id)) for block in blocks
-                ])
+            asyncio.to_thread(run_ai, block, job_map.get(block.chapter_id)) for block in blocks
+        ])
+        
         await self.repo.bulk_update_readable_text(update_data)
+        await self._resetChapterProgress(blocks)
+
+        update_map = {item["id"]: item for item in update_data}
+        for b in blocks:
+            item = update_map[b.id]
+            b.readable_text = item["readable_text"]
+            b.image_kind = item["image_kind"]
+            b.ringkasan = item["ringkasan"]
+            b.tabel = item["tabel"]
+            b.review_priority = item["review_priority"]
+
+        await self._update_regenerated_blocks_cache(blocks)
 
         return [
             RegenerateDetailResponse(
@@ -119,6 +159,12 @@ class BlockService:
             )
             for item in update_data
         ]
+
+    async def _resetChapterProgress(self, blocks: list[Block]):
+        unique_chapter_ids = list(set(b.chapter_id for b in blocks))
+        for cid in unique_chapter_ids:
+            await enqueue_chapter_progress_reset_job(cid)
+    
 
     async def update_block_text(self, block_id: int, new_text: str) -> None:
         try:

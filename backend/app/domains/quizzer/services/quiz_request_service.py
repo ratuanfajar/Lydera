@@ -23,6 +23,7 @@ from app.domains.users.schemas.student_tasks_request import StudentTaskRequest
 from app.domains.users.schemas.student_tasks_response import StudentTaskResponse
 from app.core.redis_keys import QuizRedisKeys
 from app.domains.quizzer.schemas.create_quiz_request_result import CreateQuizRequestResult
+from app.domains.quizzer.schemas.quiz_edit_response import QuizEditResponse
 TTL_3_MINUTES = 180
 
 
@@ -248,6 +249,19 @@ class QuizRequestService:
                 idem_digest=idem_digest,
                 content_fingerprint=content_fingerprint,
             )
+    
+    async def create_quiz_request_v2(self, teacher_id: int, dto: QuizRequestCreate, supplied_idem_key, ) -> CreateQuizRequestResult:
+        return await self.create_quiz_request(teacher_id, dto, supplied_idem_key)
+
+    async def get_quiz_request_v2(self, quiz_request_id: int, teacher_id: int, classroom_id:int):
+        is_valid = await self.repo.validate_quiz_request(
+            quiz_request_id=quiz_request_id,
+            teacher_id=teacher_id,
+            classroom_id=classroom_id,
+        )
+        if not is_valid:
+            raise ForbiddenException("Kelas atau Quiz Request tidak ditemukan atau Anda tidak memiliki akses.")
+        return await self.repo.get_quiz_request(quiz_request_id)
 
     async def delete_quiz(self, teacher_id: int, quiz_request_id: int, classroom_id: int):
         is_valid = await self.repo.validate_quiz_request(
@@ -279,7 +293,7 @@ class QuizRequestService:
         classroom_id: int,
         quiz_request_id: int,
         dto: QuizRequestUpdate,
-    ) -> QuizRequestTeacherDetailResponse:
+    ) -> QuizEditResponse:
         """
         Validates teacher authorization, merges partial updates with existing DB schedule 
         to guarantee schedule validity, updates DB record, and returns full details.
@@ -313,16 +327,24 @@ class QuizRequestService:
         await self.repo.update_quiz_request_settings(
             quiz_request_id=quiz_request_id,
             title=dto.title,
+            max_retry=dto.max_retry,
             max_duration_minutes=dto.max_duration_minutes,
             start_time=dto.start_time,
             end_time=dto.end_time,
         )
         await self.db.commit()
 
-        return await self.get_quiz_teacher(
+        quiz =  await self.get_quiz_teacher(
             QuizRequestDetailQuery(classroom_id=classroom_id),
             teacher_id=teacher_id,
             id=quiz_request_id,
+        )
+        return QuizEditResponse(
+            title=quiz.title,
+            start_time=quiz.start_time,
+            end_time= quiz.end_time,
+            max_retry=quiz.max_retry,
+            max_duration_minutes=quiz.max_duration_minutes,
         )
 
     async def update_publish_status(

@@ -27,6 +27,7 @@ from app.domains.quizzer.schemas.quiz_request_query import (
     QuizRequestStudentDetailQuery,
 )
 from app.domains.quizzer.schemas.quiz_request_teacher_response import (
+    QuestionStimulusResponse,
     QuizRequestTeacherDetailResponse,
     QuizRequestTeacherResponse,
 )
@@ -39,6 +40,8 @@ from app.utils.role import Role
 from app.core.exceptions import BadRequestException
 from app.domains.quizzer.schemas.soal_edit_request import StimulusEditRequest
 from app.core.redis_keys import QuizRedisKeys
+from app.domains.quizzer.schemas.quiz_edit_response import QuizEditResponse
+from app.domains.quizzer.schemas.quiz_request_update import QuizRequestUpdate
 
 router_teacher_quizz = APIRouter(
     prefix="/teachers",
@@ -60,7 +63,8 @@ def _to_soal_response(soal: Soal) -> SoalResponse:
         correct_option=soal.correct_option,
         langkah=[l.teks for l in sorted(soal.langkah, key=lambda l: l.urutan)],
         kesimpulan=soal.kesimpulan,
-        stimulus_text=soal.stimulus.readable_text if soal.stimulus else None,
+        stimulus_text = soal.stimulus.readable_text if soal.stimulus else None,
+        stimulus =  QuestionStimulusResponse.model_validate(soal.stimulus) if soal.stimulus else None,
         review_status=soal.review_status,
         review_priority=soal.review_priority,
         validation_notes=soal.validation_notes,
@@ -146,16 +150,13 @@ async def create_quiz_request(
     service: QuizRequestService = Depends(get_quiz_service),
 ):
     """Upsert quiz request and immediately return an SSE progress stream."""
-    print('Test Router')
     result = await service.create_quiz_request(
         teacher_id=teacher.profile_id,
         dto=query,
         supplied_idem_key=idempotency_key,
     )
-    print('Selesai Service')
 
     quiz_request_id = result.quiz_request_id
-    print(f'Harus Enqueue : {result.should_enqueue}')
     # --------------------------------------------------
     # 1. Enqueue only when a new request needs generation
     # --------------------------------------------------
@@ -170,20 +171,31 @@ async def create_quiz_request(
     # 3. SSE stream
     # --------------------------------------------------
     async def event_generator():
+        progress_key = QuizRedisKeys.progress(quiz_request_id)
         result_key = QuizRedisKeys.result(quiz_request_id)
         channel_key = QuizRedisKeys.stream(quiz_request_id)
+
         pubsub = redis.pubsub()
+        last_seq = -1
 
         try:
             await pubsub.subscribe(channel_key)
-            cached_result = await redis.get(result_key)
+            cached_event = await redis.get(progress_key)
 
-            if cached_result:
-                if isinstance(cached_result, bytes):
-                    cached_result = cached_result.decode("utf-8")
+            if not cached_event:
+                cached_event = await redis.get(progress_key)
 
-                yield f"data: {cached_result}\n\n"
-                return
+            if cached_event:
+                if isinstance(cached_event, bytes):
+                    cached_event = cached_event.decode("utf-8")
+
+                parsed = json.loads(cached_event)
+                last_seq = parsed.get("seq", -1)
+
+                yield f"data: {cached_event}\n\n"
+
+                if parsed.get("status") in ("done", "failed"):
+                    return
             
             while True:
                 message = await pubsub.get_message(
@@ -196,8 +208,15 @@ async def create_quiz_request(
                     if isinstance(data, bytes):
                         data = data.decode("utf-8")
 
-                    yield f"data: {data}\n\n"
                     parsed = json.loads(data)
+                    seq = parsed.get("seq", -1)
+                    
+                    if seq <= last_seq:
+                        continue
+
+                    last_seq = seq
+
+                    yield f"data: {data}\n\n"
 
                     if parsed.get("status") in ("done", "failed"):
                         break
@@ -216,7 +235,6 @@ async def create_quiz_request(
             "X-Accel-Buffering": "no",
         },
     )
-
 
 @router_teacher_quizz.patch(
     "/quizzes/statuses/{quiz_id}",
@@ -246,6 +264,33 @@ async def save_quiz_requets(
         data=True,
     )
 
+@router_teacher_quizz.patch(
+    "/quizzes/{quiz_id}",
+    description="Requires the TEACHER role. change quiz setting.",
+    response_model=Response[QuizEditResponse],
+    status_code=status.HTTP_200_OK,
+    responses=COMMON_VALIDATION_RESPONSES,
+)
+async def edit_quiz_requets(
+    quiz_id: Annotated[
+        int,
+        FastAPIPath(..., description="ID of the quiz request to finalize"),
+    ],
+    payload: Annotated[QuizRequestUpdate, Body(...)],
+    teacher: Roles(Role.TEACHER),
+    service: QuizRequestService = Depends(get_quiz_service),
+):
+    quiz_setting = await service.update_quiz_settings(
+        teacher_id=teacher.profile_id,
+        classroom_id=payload.classroom_id,
+        quiz_request_id=quiz_id,
+        dto=payload
+    )
+
+    return Response(
+        message=f"Quiz request berhasil disimpan dengan status",
+        data=quiz_setting,
+    )
 
 @router_teacher_quizz.post(
     "/soal/stimulus/regenerate/{soal_id}",

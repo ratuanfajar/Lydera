@@ -41,7 +41,6 @@ async def create_module(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
-
 @router_modules.post(
     "/publish/{module_id}",
     description="Requires the TEACHER role",
@@ -56,5 +55,22 @@ async def publish_module(
     result = await service.publish_module(module_id, teacher.profile_id)
     return Response(
         message="Berhasil publish",
+        data=result,
+    )
+
+@router_modules.post(
+    "/draft/{module_id}",
+    description="Requires the TEACHER role",
+    response_model=Response[bool],
+    status_code=status.HTTP_200_OK,
+)
+async def draft_module(
+    module_id: int,
+    teacher: Roles(Role.TEACHER),
+    service: ModuleService = Depends(get_module_service),
+):
+    result = await service.draft_module(module_id, teacher.profile_id)
+    return Response(
+        message="Berhasil membuat draft",
         data=result,
     )
