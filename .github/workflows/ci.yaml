@@ -19,6 +19,7 @@ jobs:
     timeout-minutes: 15
     env:
       UV_NO_SYNC: "1"
+      APP_ENV: "test"
     steps:
       - uses: actions/checkout@v4
 
