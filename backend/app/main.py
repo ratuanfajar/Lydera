@@ -174,7 +174,7 @@ async def sqlalchemy_integrity_exception_handler(request: Request, exc: Integrit
         },
     )
 
-@app.get("/health",response_model=Response[bool])
+@app.get("/api/health",response_model=Response[bool])
 def health():
     return {
         "message": "Sehat",
