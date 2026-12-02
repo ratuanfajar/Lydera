@@ -148,7 +148,8 @@ jobs:
 
           # script: |
           #   bash /opt/lydera/deploy.sh "$IMAGE_TAG"
-          script: "deploy"
+          script: |
+            ${{ secrets.DEPLOY_CMD }} "$IMAGE_TAG"
 
         env:
           GHCR_USER: ${{ secrets.GHCR_USER }}
@@ -172,9 +173,10 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           envs: GHCR_USER,GHCR_PAT,IMAGE_TAG
-          script: "rollback"
-          # script: |
-          #   echo "==> ROLLBACK ke versi ${IMAGE_TAG}, TIDAK ada build baru"
+          script: |
+            echo "==> ROLLBACK ke versi ${IMAGE_TAG}, TIDAK ada build baru"
+            ${{ secrets.DEPLOY_CMD }} "$IMAGE_TAG"
+            
         env:
           GHCR_USER: ${{ secrets.GHCR_USER }}
           GHCR_PAT: ${{ secrets.GHCR_PAT }}
